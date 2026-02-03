@@ -1,0 +1,92 @@
+Documentação Técnica: Processamento de Dados Contábeis ANS
+
+Este documento descreve a implementação, arquitetura e justificativa das decisões tomadas para atender ao desafio técnico da ANS.
+1. Arquitetura do Projeto
+
+O projeto foi estruturado utilizando Java 17 e o padrão de Service-Oriented Architecture (SOA) simples, visando a separação de responsabilidades:
+
+    CrawlerService: Navegação e descoberta de arquivos.
+
+    DownloadService: Gestão de I/O de rede e persistência local.
+
+    FileProcessorService: Extração de dados "on-the-fly" e filtragem.
+
+    ConsolidationService: Agregação, limpeza e exportação de dados.
+
+    NormalizationService: Regras de negócio e mapeamento dinâmico de cabeçalhos.
+
+2. Trade-offs e Justificativas Técnicas
+Etapa 1.1 - Acesso e Descoberta (Crawler)
+
+    Decisão: Utilização da biblioteca Jsoup para crawling dinâmico com ordenação reversa.
+
+    Justificativa: Em vez de hardcodear URLs, o sistema navega na estrutura de diretórios do servidor Apache da ANS.
+
+        Trade-off: É levemente mais lento que uma URL estática, mas garante resiliência. Se a ANS demorar para publicar o primeiro trimestre de um ano, o código detecta automaticamente e retrocede para o ano anterior até completar os 3 trimestres exigidos.
+
+        Resiliência: O uso de Regex ([1-4]T\\d{4}) para identificar arquivos garante que arquivos temporários ou manuais no servidor sejam ignorados.
+
+Etapa 1.2 - Processamento de Arquivos
+
+    Decisão: Processamento Incremental (Streaming) vs. Processamento em Memória.
+
+    Justificativa: Optou-se pelo processamento incremental utilizando ZipInputStream e BufferedReader.
+
+        Vantagem: Os arquivos da ANS podem atingir centenas de MBs. Carregá-los inteiros em memória (Files.readAllLines) causaria um OutOfMemoryError. Com Streaming, o consumo de RAM permanece constante (baixo), independentemente do tamanho do arquivo.
+
+        Extração On-the-fly: O sistema lê o conteúdo de dentro do ZIP sem extraí-lo para o disco primeiro, economizando espaço em disco e tempo de I/O.
+
+        Polimorfismo de Formatos: O sistema identifica se o arquivo interno é CSV ou XLSX. Para XLSX, utiliza-se o Apache POI com leitura de células para manter a compatibilidade.
+
+Etapa 1.3 - Consolidação e Tratamento de Inconsistências
+
+Nesta etapa, o maior desafio foi a padronização de dados heterogêneos.
+A. Mapeamento REG_ANS para CNPJ
+
+    Inconsistência: O arquivo de demonstrações contábeis contém apenas o REG_ANS.
+
+    Tratamento: Implementado o OperatorRegistryService que consome o Relatório Cadastral de Operadoras Ativas.
+
+    Justificativa: Crucial para garantir que o CNPJ e a Razão Social no arquivo final sejam os oficiais e atualizados, evitando depender da grafia (muitas vezes abreviada) presente nos arquivos contábeis.
+
+B. CNPJs Duplicados com Razões Sociais Diferentes
+
+    Tratamento: Normalização por Fonte da Verdade.
+
+    Justificativa: Caso o mesmo CNPJ apareça com nomes diferentes em trimestres distintos, o sistema prioriza a Razão Social obtida no Cadastro Ativo da ANS. Isso garante a unicidade do dado no CSV consolidado.
+
+C. Valores Zerados ou Negativos
+
+    Valores Zerados: Foram ignorados. Não representam movimentação financeira de sinistro e poluiriam o relatório final.
+
+    Valores Negativos: Foram mantidos no cálculo. Em contabilidade, valores negativos de despesa representam reversões de provisões ou estornos. Ignorá-los causaria uma inflação artificial no valor total das despesas.
+
+D. Formatos de Data Inconsistentes
+
+    Inconsistência: Variações entre YYYY-MM-DD e DD/MM/YYYY.
+
+    Tratamento: Normalização por Parsing Flexível.
+
+    Justificativa: O sistema tenta identificar o separador e a posição do ano/mês. Se uma data for impossível de parsear, o registro é marcado como suspeito e ignorado para não contaminar a agregação por Trimestre/Ano.
+
+E. Mapeamento de Colunas (Header Mapping)
+
+    Trade-off: Índice Fixo vs. Mapeamento Dinâmico.
+
+    Decisão: Mapeamento Dinâmico por nome.
+
+    Justificativa: A ordem das colunas nos arquivos da ANS muda frequentemente entre os trimestres. O sistema mapeia o cabeçalho no início de cada arquivo, localizando as colunas por nome (ex: VL_SALDO_FINAL ou VALOR), tornando o código imune a mudanças de layout na API.
+
+3. Como Executar
+
+    Certifique-se de ter o Maven instalado.
+
+    Adicione as dependências: Jsoup (HTML Parser) e Apache POI (Excel).
+
+    Execute a classe Main.
+
+    O arquivo final consolidado_despesas.zip será gerado na raiz do projeto.
+
+Resumo do Filtro Aplicado:
+
+Para a extração de Despesas com Eventos/Sinistros, o sistema filtra contas contábeis que iniciam com o radical 411 (padrão ANS para eventos conhecidos ou avisados) ou que contenham os termos "SINISTROS" ou "EVENTOS" em sua descrição, garantindo que apenas dados pertinentes à análise solicitada sejam consolidados.
